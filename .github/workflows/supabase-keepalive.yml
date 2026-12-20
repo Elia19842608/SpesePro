@@ -1,0 +1,52 @@
+# Tiene sveglio il database Supabase (piano gratuito: pausa dopo 7 giorni senza uso).
+# Ogni 3 giorni fa una lettura reale sul database usando URL e chiave pubblica scritti in index.html,
+# così se un giorno cambi database il controllo lo segue da solo.
+# Se il database risulta già in pausa il job fallisce e GitHub ti manda una mail di avviso.
+name: Supabase keep-alive
+
+on:
+  schedule:
+    - cron: "17 6 */3 * *"   # ogni 3 giorni alle 06:17 UTC
+  workflow_dispatch:          # avvio manuale da Actions → "Run workflow"
+
+permissions:
+  contents: write
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Lettura sul database
+        run: |
+          URL=$(grep -oP "^const SB_URL='\K[^']+" index.html)
+          KEY=$(grep -oP "^const SB_KEY='\K[^']+" index.html)
+          if [ -z "$URL" ] || [ -z "$KEY" ]; then echo "SB_URL o SB_KEY non trovati in index.html"; exit 1; fi
+          for T in progetti spese; do
+            CODE=$(curl -s -o /tmp/out.json -w "%{http_code}" --max-time 60 \
+              "$URL/rest/v1/$T?select=id&limit=1" \
+              -H "apikey: $KEY" -H "Authorization: Bearer $KEY")
+            echo "$T → HTTP $CODE"
+            if [ "$CODE" != "200" ]; then
+              echo "::error::Supabase non risponde (HTTP $CODE). Il progetto potrebbe essere in pausa: riattivalo dalla dashboard Supabase."
+              cat /tmp/out.json; exit 1
+            fi
+          done
+
+      # GitHub sospende i job programmati dopo 60 giorni senza modifiche al repository.
+      # Ogni ~45 giorni scrive la data in un file per tenere attivo il repository.
+      - name: Tieni attivo il repository
+        run: |
+          LAST=$(git log -1 --format=%ct)
+          NOW=$(date +%s)
+          if [ $(( (NOW - LAST) / 86400 )) -ge 45 ]; then
+            date -u +"%Y-%m-%dT%H:%M:%SZ" > .github/keepalive
+            git config user.name "github-actions[bot]"
+            git config user.email "41898283+github-actions[bot]@users.noreply.github.com"
+            git add .github/keepalive
+            git commit -m "keep-alive automatico"
+            git push
+          else
+            echo "Repository attivo di recente, nessun commit necessario."
+          fi
